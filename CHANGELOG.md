@@ -8,6 +8,12 @@ Every version below has a [GitHub release](https://github.com/mhoogenbosch/PiPup
 full story (English and Dutch) and the APK.
 
 ## [Unreleased]
+### Added
+- **TV state push**: `POST /settings?watch=` takes a list of system properties and settings keys; each
+  change is pushed as event `watch` (`key`, `old`, `new`) and `/state.watch` holds the current values.
+  Settings keys are observed, properties read every 500 ms only while one is watched.
+- **Job results from a shell script**: broadcast `nl.rogro82.pipup.JOB` (`kind`, `run`, `result`) is
+  pushed as event `job`; only a sender with `DUMP` (the adb shell) gets through.
 
 ## [v1.4.0-beta.1] — 2026-12-27 (test release: a start popup behind the icon; a sound without a popup)
 A **prerelease**. Works with ha-pipup 2.2.0; nothing to change in your automations.
