@@ -946,7 +946,7 @@ class PiPupService : Service(), WebServer.Handler {
             else -> WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
         }
 
-        val windowFlags = if (popup.buttons.isNotEmpty())
+        val baseWindowFlags = if (popup.buttons.isNotEmpty())
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         else {
             // A button-less popup must never take input. On Android < 8 the overlay is a
@@ -960,6 +960,10 @@ class PiPupService : Service(), WebServer.Handler {
                 f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             f
         }
+        // Service overlay windows bypass PhoneWindow and do not automatically inherit the
+        // manifest's hardwareAccelerated flag; TextureView (video popups) requires HWUI to
+        // allocate a SurfaceTexture and render frames (#97).
+        val windowFlags = baseWindowFlags or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
         if (popup.coversScreen) return fullscreenParams(layoutFlags, windowFlags, key)
 
@@ -1126,7 +1130,8 @@ class PiPupService : Service(), WebServer.Handler {
     /// 0.24.0: each id is its own window, so a popup with a new id opens beside the
     /// others; popups without an id share one slot. Same id and content: only the timer
     /// restarts. Same id, new content: the view is swapped inside its window, which keeps
-    /// its place in the stack, unless `bringToFront` asks for a new window on top.
+    /// its place in the stack, unless `bringToFront` asks for a new window on top. The
+    /// swapped view appears at rest, without entrance animation or sound (2026-12-07).
     private fun createPopup(popup: PopupProps): Boolean {
         // bringToFront drops the old window before the new one is added; if adding then
         // throws, the catch has to report that popup as gone (2026-10-08)
@@ -1176,6 +1181,10 @@ class PiPupService : Service(), WebServer.Handler {
             applyStackOffset(params, popup, key)
             val view = buildView(popup, key)
             val now = SystemClock.elapsedRealtime()
+
+            // the popup this one redraws in place, or null when it opens a new window
+            val redrawn = current?.props?.takeIf { !popup.bringToFront }
+            val entrance = popup.entranceAfter(redrawn)
 
             val entry: Shown
             if (current != null && !popup.bringToFront) {
@@ -1232,13 +1241,15 @@ class PiPupService : Service(), WebServer.Handler {
                 view.requestFocus()
             }
 
-            view.animateIn()
+            // 2026-12-07: a redraw in place shows at rest, without animation or sound, so a
+            // banner updated every few seconds does not blink (fade) or chime each time
+            if (entrance.animate) view.animateIn() else view.showAtRest()
 
-            if (!popup.tts.isNullOrBlank()) {
-                speak(popup.tts, popup.ttsLanguage)
+            if (entrance.speak) {
+                speak(popup.tts!!, popup.ttsLanguage)
             }
-            if (!popup.sound.isNullOrBlank()) {
-                SoundPlayer.play(this, popup.sound, popup.soundVolume)
+            if (entrance.sound) {
+                SoundPlayer.play(this, popup.sound!!, popup.soundVolume)
             }
 
             scheduleRemoval(entry)
