@@ -603,8 +603,8 @@ visible difference. For a frameless full-screen page:
   "media": { "web": { "uri": "http://ha.local:8123/local/clock.html", "width": 1024, "height": 600 } } }
 ```
 
-A full-screen popup never stacks. Touch keeps working for a popup without buttons; note that it then
-also takes every touch away from the app underneath for as long as it is up.
+A full-screen popup never stacks. A popup without buttons takes no touches: they go to the app underneath,
+so a page in it cannot be tapped. On Android 12+ with a touch screen it is therefore slightly see-through.
 
 #### Camera wall (`grid`)
 
@@ -1548,7 +1548,7 @@ Two more keys:
   webhook is set. A failed POST is
   retried once after 2 s. Empty turns push off. `/settings` answers only whether one is set: the URL
   is the controller's secret. `/state.push` shows the last push result.
-- `updateSource`: `github:<owner>/<repo>` (default `github:mhoogenbosch/PiPup`), or an `http(s)` folder
+- `updateSource`: `github:<owner>/<repo>` (default `github:davbebawy/PiPup`), or an `http(s)` folder
   URL holding `releases.json` (GitHub's `/releases` answer saved as is) and the APKs under their
   release names. The first release that is neither draft nor prerelease wins. Empty resets to the
   default. A different source cannot slip in a foreign app: Android only installs an update signed

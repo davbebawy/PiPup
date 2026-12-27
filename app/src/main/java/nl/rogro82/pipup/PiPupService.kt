@@ -3,9 +3,11 @@ package nl.rogro82.pipup
 import android.app.*
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
+import android.hardware.input.InputManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -951,8 +953,20 @@ class PiPupService : Service(), WebServer.Handler {
 
     /// Window of one popup (0.24.0): sized to its content and placed by gravity, so
     /// several popups sit side by side. Only a popup with buttons takes input.
-    @Suppress("DEPRECATION")
     private fun windowParams(popup: PopupProps, key: String): WindowManager.LayoutParams {
+        val passTouches = popup.buttons.isEmpty() && passesTouches(
+            Build.VERSION.SDK_INT, packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN))
+        val params = placedWindowParams(popup, key, passTouches)
+        // Android 12+ blocks a touch through a more opaque overlay of another app
+        if (passTouches && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            params.alpha = getSystemService(InputManager::class.java).maximumObscuringOpacityForTouch
+        return params
+    }
+
+    @Suppress("DEPRECATION")
+    private fun placedWindowParams(
+        popup: PopupProps, key: String, passTouches: Boolean
+    ): WindowManager.LayoutParams {
         val layoutFlags: Int = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             // Android 6/7 (< O): TYPE_SYSTEM_ALERT draws over other apps with the
@@ -962,7 +976,7 @@ class PiPupService : Service(), WebServer.Handler {
             else -> WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
         }
 
-        val baseWindowFlags = inputFlags(hasButtons = popup.buttons.isNotEmpty())
+        val baseWindowFlags = inputFlags(popup.buttons.isNotEmpty(), passTouches)
         // Service overlay windows bypass PhoneWindow and do not automatically inherit the
         // manifest's hardwareAccelerated flag; TextureView (video popups) requires HWUI to
         // allocate a SurfaceTexture and render frames (#97).

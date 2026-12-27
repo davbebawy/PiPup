@@ -12,7 +12,10 @@ Fork build, not an upstream release. Installs only over a PiPup signed with the 
 ### Fixed
 - **A popup without buttons no longer swallows touches on Android 8+.** On a touch screen the app behind
   could not be tapped anywhere inside the popup's window, transparent parts included. Such a popup now
-  sets `FLAG_NOT_TOUCHABLE` on every version (v0.15.0 did it below Android 8 only).
+  sets `FLAG_NOT_TOUCHABLE` up to Android 11 (v0.15.0 did it below Android 8 only). On Android 12+ it does
+  so only on a device with a touch screen, and shows the popup at the opacity Android still lets touches
+  through (0.8 by default); TVs keep solid popups. A web page in a popup without buttons can no longer be
+  tapped there.
 
 ## [v1.0.0-david.1] - 2026-12-08 (davbebawy fork: upstream 1.0.0 plus the unreleased in-place fix plus TV state push, signed with the fork key)
 Fork build, not an upstream release. Installs only over a PiPup signed with the fork key.
