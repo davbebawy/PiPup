@@ -946,20 +946,7 @@ class PiPupService : Service(), WebServer.Handler {
             else -> WindowManager.LayoutParams.TYPE_SYSTEM_ALERT
         }
 
-        val baseWindowFlags = if (popup.buttons.isNotEmpty())
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        else {
-            // A button-less popup must never take input. On Android < 8 the overlay is a
-            // TYPE_SYSTEM_ALERT window, which was reported to swallow the remote's D-pad/Back/Home
-            // on Android 6 until the popup expired; add FLAG_NOT_TOUCHABLE there so the window is
-            // fully input-transparent and keys reach the launcher behind it. On 8+ the
-            // TYPE_APPLICATION_OVERLAY + FLAG_NOT_FOCUSABLE already passes input through, so leave
-            // that path unchanged.
-            var f = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O)
-                f = f or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            f
-        }
+        val baseWindowFlags = inputFlags(hasButtons = popup.buttons.isNotEmpty())
         // Service overlay windows bypass PhoneWindow and do not automatically inherit the
         // manifest's hardwareAccelerated flag; TextureView (video popups) requires HWUI to
         // allocate a SurfaceTexture and render frames (#97).

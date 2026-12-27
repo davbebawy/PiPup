@@ -20,6 +20,9 @@ Fork build, not an upstream release. Installs only over a PiPup signed with the 
 
 ## [Unreleased]
 ### Fixed
+- **A popup without buttons no longer swallows touches on Android 8+.** On a touch screen the app behind
+  could not be tapped anywhere inside the popup's window, transparent parts included. Such a popup now
+  sets `FLAG_NOT_TOUCHABLE` on every version (v0.15.0 did it below Android 8 only).
 - **A popup updated in place no longer blinks or chimes.** When a popup with the same id was already on
   screen and came back with new content (a progress banner sent every few seconds), PiPup played the
   entrance `animation` and the `sound` again: with `fade` the popup blinked on every update. It now
