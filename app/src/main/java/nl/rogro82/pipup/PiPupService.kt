@@ -249,11 +249,24 @@ class PiPupService : Service(), WebServer.Handler {
                 .setOngoing(true)
                 .build()
 
-            val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            } else 0
-
-            ServiceCompat.startForeground(this, ONGOING_NOTIFICATION_ID, notification, serviceType)
+            // #114: the microphone type for a web popup on Android 11+, see MicForeground.
+            val microphone = MicForeground.wanted && MicForeground.needed() &&
+                android.content.pm.PackageManager.PERMISSION_GRANTED ==
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+            try {
+                ServiceCompat.startForeground(this, ONGOING_NOTIFICATION_ID, notification,
+                    MicForeground.serviceType(Build.VERSION.SDK_INT, microphone))
+                MicForeground.active = microphone
+            } catch (ex: Throwable) {
+                if (!microphone) throw ex
+                // Refused (not started while visible, or RECORD_AUDIO revoked): stay in the
+                // foreground without it; the next microphone request tries again.
+                Log.w(LOG_TAG, "startForeground with the microphone type refused: ${ex.message}")
+                MicForeground.wanted = false
+                MicForeground.active = false
+                ServiceCompat.startForeground(this, ONGOING_NOTIFICATION_ID, notification,
+                    MicForeground.serviceType(Build.VERSION.SDK_INT, false))
+            }
         } catch (ex: Throwable) {
             // Never let this throw out of onCreate/onStartCommand: a failure here
             // would take the whole service down, which is worse than running
@@ -485,7 +498,10 @@ class PiPupService : Service(), WebServer.Handler {
         // Answer every startForegroundService() — see enterForeground(). onCreate
         // does not run for an already-running service, so doing this only there
         // made each extra start request crash the process.
+        val micRequest = intent?.action == ACTION_MIC_FOREGROUND
+        if (micRequest) MicForeground.wanted = true
         enterForeground()
+        if (micRequest) MicForeground.flush()
 
         // A restart after a kill (START_STICKY, or the boot/connectivity Receiver)
         // arrives here with the web server gone; bring it back rather than sitting
@@ -1071,7 +1087,10 @@ class PiPupService : Service(), WebServer.Handler {
             }
             // byButton: a confirm-popup dismissed by its own button must keep the
             // pending install alive (the system dialog was just launched).
-            if (shown.id != UPDATE_POPUP_ID) {
+            // 1.2.0 (#106): a keep-open button leaves the popup (and its feed) on screen.
+            // The button as the popup on screen has it now: an update in place reuses the view.
+            val current = shown.buttons.find { it.id == btn.id } ?: btn
+            if (shown.id != UPDATE_POPUP_ID && !shown.keepsOpen(current)) {
                 mHandler.post { removePopup(key, reason = "button", byButton = true) }
             }
         }
@@ -1106,8 +1125,9 @@ class PiPupService : Service(), WebServer.Handler {
         }
 
     /// The popup inside its window: wrapped, and centred when the window covers the screen.
+    /// 1.1.0-beta.3 (#101): `width` fixes the popup's width; the window still wraps around it.
     private fun contentParams(popup: PopupProps) = FrameLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT,
+        fixedPopupWidth(popup.width, popup.coversScreen) ?: ViewGroup.LayoutParams.WRAP_CONTENT,
         ViewGroup.LayoutParams.WRAP_CONTENT
     ).apply { if (popup.coversScreen) gravity = Gravity.CENTER }
 
@@ -1146,6 +1166,8 @@ class PiPupService : Service(), WebServer.Handler {
                     speak(popup.tts, popup.ttsLanguage)
                 }
                 current.props = popup
+                // 1.1.0: a clock update (left out of sameContent) goes into the view on screen
+                current.view.updateClock(popup.clock)
                 // A re-send can land inside the exit animation of natural expiry: stop it
                 // and put the view back at rest, and bump the generation so its end action
                 // (should it still fire) no longer removes the popup we just answered 200 for.
@@ -1167,6 +1189,8 @@ class PiPupService : Service(), WebServer.Handler {
             val params = windowParams(popup, key)
             applyStackOffset(params, popup, key)
             val view = buildView(popup, key)
+            // 1.1.0: a redraw in place continues the clock of the view it replaces
+            view.updateClock(popup.clock, previous = current?.takeIf { !popup.bringToFront }?.view?.clockState)
             val now = SystemClock.elapsedRealtime()
 
             // the popup this one redraws in place, or null when it opens a new window
@@ -1538,7 +1562,9 @@ class PiPupService : Service(), WebServer.Handler {
     /// (PNG when it has transparency); `X-PiPup-Art-Key` matches `artKey` in /media.
     /// 404 = no artwork, 501 = no media session access.
     private fun artResponse(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
-        val (art, result) = MediaSessions.art(this, param(session, "package"))
+        // 1.1.0-beta.5 (#95): `watchNext=true` asks for the poster of the Watch Next tile
+        val (art, result) = if (param(session, "watchNext")?.toBoolean() == true) MediaSessions.watchNextArt(this)
+            else MediaSessions.art(this, param(session, "package"))
         if (art == null) return controlResponse(result)
         return newFixedLengthResponse(NanoHTTPD.Response.Status.OK, art.mime,
             java.io.ByteArrayInputStream(art.bytes), art.bytes.size.toLong()).apply {
@@ -1815,7 +1841,7 @@ class PiPupService : Service(), WebServer.Handler {
                         "/power" -> powerResponse(session)
                         "/apps" -> appsResponse()
                         "/launch" -> launchResponse(session)
-                        "/key" -> controlResponse(TvControl.key(this, param(session, "key"), param(session, "package")))
+                        "/key" -> controlResponse(TvControl.key(this, param(session, "key"), param(session, "package")) { mDreaming })
                         "/click" -> clickResponse(session)
                         "/media" -> mediaResponse()
                         "/media/seek" -> controlResponse(MediaSessions.seek(this,
@@ -1986,7 +2012,8 @@ class PiPupService : Service(), WebServer.Handler {
                                             sound = params["sound"],
                                             soundVolume = params["soundVolume"]?.toFloatOrNull(),
                                             bringToFront = params["bringToFront"]?.toBoolean() ?: false,
-                                            stack = params["stack"]
+                                            stack = params["stack"],
+                                            width = params["width"]?.toIntOrNull()
                                         )
                                     }
                                     else -> throw Exception("invalid content-type")
@@ -2038,6 +2065,7 @@ class PiPupService : Service(), WebServer.Handler {
         const val CONFIRM_POPUP_ID = "pipup-update-confirm"
         /// MainActivity intent action: launch the pending install confirmation (0.26.1).
         const val ACTION_CONFIRM_INSTALL = "nl.rogro82.pipup.action.CONFIRM_INSTALL"
+        const val ACTION_MIC_FOREGROUND = "nl.rogro82.pipup.action.MIC_FOREGROUND"
         const val PREF_LAST_RUN_VERSION = "last_run_version"
         // First check shortly after boot (network is usually up by then), then twice a day.
         // GitHub's anonymous API allows 60 requests/hour per IP; this is nowhere near it.

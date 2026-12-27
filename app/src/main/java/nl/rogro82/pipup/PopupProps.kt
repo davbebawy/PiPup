@@ -31,6 +31,9 @@ data class PopupProps(
     val borderWidth: Int? = null,         // 0 = no border, also to switch an urgency border off
     val cornerRadius: Float? = null,      // 0 = square corners
     val showProgress: Boolean = false,    // countdown bar for popups with a finite duration
+    // 1.1.0: a running time for `{clock}` in title and message, advanced on the device every second
+    // between updates and never more than maxAhead s past the last reported time (see PopupClock)
+    val clock: Clock? = null,
     val buttons: List<Button> = emptyList(), // DPAD-focusable buttons; pressing one POSTs to callback and dismisses
     val callback: String? = null,         // URL that receives {"popup","button","device"} on a button press
     // 0.18.0: end an active screensaver (DreamService / ambient mode) before showing the popup,
@@ -83,11 +86,25 @@ data class PopupProps(
     // included, instead of being laid out inside them; its content is centred. For a frameless
     // full-screen page give `padding: 0`, `borderWidth: 0` and media sized to the screen.
     // Touch keeps working for button-less popups. A grid with `fullscreen` implies this.
-    val fullscreen: Boolean = false
+    val fullscreen: Boolean = false,
+    // 1.1.0-beta.3 (#101): a fixed popup width in px, padding included; the title and message
+    // wrap and the height follows. Media keeps its own size, so give a width at least as wide.
+    // null = the width follows the content (classic). Ignored on a full-screen popup.
+    val width: Int? = null,
+    // 1.2.0 (#106): a button press sends its callback and leaves the popup open, so one camera
+    // popup can switch several things while the feed keeps running. A button's own `keepOpen`
+    // wins (a "Close" button on a keep-open popup). BACK and the duration still close it.
+    val buttonsKeepOpen: Boolean = false
 ) {
     /// Whole-display window: asked for directly, or implied by a full-screen camera wall.
     val coversScreen: Boolean
         get() = fullscreen || (media as? Media.Grid)?.fullscreen == true
+
+    /// Media and nothing under it: no title, message or icon (the header row is dropped) and no
+    /// buttons. A full-bleed frame then rounds all four corners itself (#105).
+    val nothingBelowMedia: Boolean
+        get() = media != null && title.isNullOrEmpty() && message.isNullOrEmpty() &&
+            icon.isNullOrEmpty() && buttons.isEmpty()
 
     val indefinite: Boolean
         get() = duration <= 0
@@ -107,9 +124,11 @@ data class PopupProps(
     /// integration issues a fresh single-use token URL on every show, so comparing it made
     /// every re-send rebuild the view; the button handler reads the callback from the props
     /// on screen, which the update-in-place path replaces. Buttons themselves still count.
+    /// `clock` is left out too (1.1.0): a clock update is applied to the view on screen
+    /// (PopupView.updateClock), so a banner whose only change is its time is not rebuilt.
     fun sameContent(other: PopupProps): Boolean =
-        copy(duration = 0, tts = null, ttsLanguage = null, sound = null, soundVolume = null, bringToFront = false, callback = null) ==
-                other.copy(duration = 0, tts = null, ttsLanguage = null, sound = null, soundVolume = null, bringToFront = false, callback = null)
+        copy(duration = 0, tts = null, ttsLanguage = null, sound = null, soundVolume = null, bringToFront = false, callback = null, clock = null) ==
+                other.copy(duration = 0, tts = null, ttsLanguage = null, sound = null, soundVolume = null, bringToFront = false, callback = null, clock = null)
 
     /// What a newly drawn view plays as it appears (2026-12-07). [previous] is the popup with the
     /// same id that was already on screen when this one redraws it in place, or null when this one
@@ -123,8 +142,21 @@ data class PopupProps(
 
     data class Entrance(val animate: Boolean, val sound: Boolean, val speak: Boolean)
 
+    /// 1.1.0: `{clock}` in title/message. [seconds] is the time now, [running] whether it counts on,
+    /// [maxAhead] how many seconds the device may count past [seconds] before the next update
+    /// (0..60, default 6: one 5 s update interval plus a margin). See PopupClock.
     @JsonIgnoreProperties(ignoreUnknown = true)
-    data class Button(val id: String, val label: String)
+    data class Clock(
+        val seconds: Long = 0,
+        val running: Boolean = false,
+        val maxAhead: Int = PopupClock.DEFAULT_MAX_AHEAD
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class Button(val id: String, val label: String, val keepOpen: Boolean? = null)
+
+    /// Whether pressing [button] leaves this popup on screen (#106).
+    fun keepsOpen(button: Button): Boolean = button.keepOpen ?: buttonsKeepOpen
 
     @JsonTypeInfo(
         use = JsonTypeInfo.Id.NAME,
@@ -249,3 +281,21 @@ internal fun parsePosterMode(value: String?): PosterMode? = when (value?.lowerca
     "center" -> PosterMode.Center
     else -> null
 }
+
+/// 1.1.0-beta.3 (#101): the px width a popup is laid out at, or null to wrap its content.
+/// 0 or less means "not set"; a full-screen popup keeps the whole display. Clamped to what
+/// a TV can show, so a typo does not build a window wider than any screen.
+/// 1.2.0 (#106): how many buttons go on each row. Up to [perRow] stay on one row (classic);
+/// more are spread over as few rows as needed, as evenly as possible, longer rows first
+/// (4 -> 2+2, 5 -> 3+2, 6 -> 3+3), so six buttons don't squeeze into one row.
+internal fun buttonRows(count: Int, perRow: Int = 3): List<Int> {
+    if (count <= 0) return emptyList()
+    val rows = (count + perRow - 1) / perRow
+    return List(rows) { i -> count / rows + if (i < count % rows) 1 else 0 }
+}
+
+internal fun fixedPopupWidth(width: Int?, coversScreen: Boolean): Int? =
+    width?.takeIf { it > 0 && !coversScreen }?.coerceIn(MIN_POPUP_WIDTH, MAX_POPUP_WIDTH)
+
+internal const val MIN_POPUP_WIDTH = 120
+internal const val MAX_POPUP_WIDTH = 3840

@@ -104,12 +104,14 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
 
     /// Full-bleed layout: the popup keeps only its border inset, so the media frame spans the
     /// whole width with its top corners clipped to the popup's; the text and button rows carry
-    /// the padding instead (the buttons row sets its own when it is built).
+    /// the padding instead (the buttons row sets its own when it is built). With nothing under
+    /// the media (#105) the frame takes all four corners and the popup no gap below it.
     private fun applyFullBleed(frame: FrameLayout, header: LinearLayout, pad: Int, border: Int, radius: Float) {
+        val alone = popup.nothingBelowMedia
         // compact text block under the media, like a TV camera notification: a smaller gap
         // above and below, and no extra font padding between title and message
         val gap = (pad * 2) / 3
-        setPadding(border, border, border, gap)
+        setPadding(border, border, border, if (alone) border else gap)
         frame.setPadding(0, 0, 0, 0)
         header.setPadding(pad, gap, pad, 0)
         header.findViewById<TextView>(R.id.popup_title)?.includeFontPadding = false
@@ -117,8 +119,10 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
         val clip = (radius - border).coerceAtLeast(0f)
         frame.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, outline: android.graphics.Outline) {
-                // extend below the frame so only the top corners are rounded
-                outline.setRoundRect(0, 0, view.width, view.height + clip.toInt(), clip)
+                // extend below the frame so only the top corners are rounded, unless the
+                // frame is the whole popup: then its bottom corners are the popup's too
+                val extend = if (alone) 0 else clip.toInt()
+                outline.setRoundRect(0, 0, view.width, view.height + extend, clip)
             }
         }
         frame.clipToOutline = clip > 0f
@@ -179,6 +183,18 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
         }.start()
     }
 
+    /// 1.2.1 (ha-pipup #72): a popup with buttons makes its overlay window focusable, and a
+    /// WebView is focusable by default, so pressing Up moved the D-pad focus from the button
+    /// row into the web page: no button was highlighted any more and OK went to the page.
+    /// With buttons the media views are kept out of the D-pad's reach; without buttons the
+    /// window is not focusable at all, so nothing changes there.
+    protected fun keepOffDpad(view: View) {
+        if (popup.buttons.isEmpty()) return
+        view.isFocusable = false
+        view.isFocusableInTouchMode = false
+        if (view is ViewGroup) view.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    }
+
     protected fun destroyPoster() {
         mPoster?.let { iv ->
             try { Glide.with(context).clear(iv) } catch (_: Throwable) {}
@@ -188,6 +204,41 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
     }
 
     private var mProgressTicker: Runnable? = null
+
+    // 1.1.0: `{clock}` (see PopupClock). The text views that hold a placeholder, with their
+    // template; the state; and the ticker, which stops itself once it is no longer the current one.
+    private val mClockViews = mutableListOf<Pair<TextView, String>>()
+    var clockState: PopupClock.State? = null
+        private set
+    private var mClockTicker: Runnable? = null
+
+    /// Apply a clock update ([clock] null = leave the shown time as it is). [previous] is the
+    /// state of the view this one replaces in place, so a redraw keeps the clock's rhythm.
+    fun updateClock(clock: PopupProps.Clock?, previous: PopupClock.State? = clockState) {
+        if (clock == null || mClockViews.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        val state = PopupClock.update(previous, clock, now)
+        clockState = state
+        renderClock(state, now)
+        val ticker = object : Runnable {
+            override fun run() {
+                if (mClockTicker !== this) return  // replaced or destroyed
+                val t = SystemClock.elapsedRealtime()
+                renderClock(state, t)
+                PopupClock.nextTickIn(state, t)?.let { postDelayed(this, it) }
+            }
+        }
+        mClockTicker = ticker
+        PopupClock.nextTickIn(state, now)?.let { postDelayed(ticker, it) }
+    }
+
+    private fun renderClock(state: PopupClock.State, now: Long) {
+        val seconds = PopupClock.valueAt(state, now)
+        for ((view, template) in mClockViews) {
+            val text = PopupClock.render(template, seconds)
+            if (view.text.toString() != text) view.text = text
+        }
+    }
 
     open fun create() {
         inflate(context, R.layout.popup,this)
@@ -226,6 +277,7 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
             textcol.removeView(title)
         } else {
             title.text = popup.title
+            if (popup.clock != null && popup.title.contains(PopupClock.PLACEHOLDER)) mClockViews.add(title to popup.title)
             title.textSize = popup.titleSize
             title.setTextColor(parseColorOrDefault(popup.titleColor, PopupProps.DEFAULT_TITLE_COLOR))
         }
@@ -234,6 +286,7 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
             textcol.removeView(message)
         } else {
             message.text = popup.message
+            if (popup.clock != null && popup.message.contains(PopupClock.PLACEHOLDER)) mClockViews.add(message to popup.message)
             message.textSize = popup.messageSize
             message.setTextColor(parseColorOrDefault(popup.messageColor, PopupProps.DEFAULT_MESSAGE_COLOR))
         }
@@ -297,15 +350,21 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
             // and the buttons stayed at the classic size). Classic look unchanged.
             val marginScale = popup.buttonSize?.takeIf { it > 0 }?.div(14f) ?: 1f
             fun m(base: Int) = (base * marginScale).toInt().coerceAtLeast(2)
-            val row = LinearLayout(context).apply {
+            fun newRow() = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER
                 clipChildren = false
                 clipToPadding = false
                 if (fullBleed) setPadding(pad, 0, pad, 0)
             }
+            // 1.2.0 (#106): more than three buttons go on several rows (inline: always one)
+            val sizes = if (popup.buttonsInline) listOf(popup.buttons.size) else buttonRows(popup.buttons.size)
+            val rows = sizes.map { newRow() }
+            val rowOf = sizes.flatMapIndexed { r, n -> List(n) { r } }
+            val row = rows.first()
+            val buttonStyle = ButtonStyle.from(popup)
             var firstButton: Button? = null
-            popup.buttons.forEach { btn ->
+            popup.buttons.forEachIndexed { index, btn ->
                 val button = Button(context).apply {
                     text = btn.label
                     isFocusable = true
@@ -326,15 +385,26 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
                         setPadding(36, 16, 36, 16)
                     }
                     stateListAnimator = null   // the platform one would fight our scale
-                    background = buttonBackground(ButtonStyle.from(popup))
-                    setOnClickListener { onButton?.invoke(btn) }
+                    background = buttonBackground(buttonStyle)
+                    // 1.2.0 (#106): a button that keeps the popup open turns green for
+                    // half a second, so the press shows while the popup and its stream stay.
+                    // A button that closes the popup needs no feedback: the popup goes away.
+                    val restore = Runnable { background = buttonBackground(buttonStyle) }
+                    setOnClickListener {
+                        onButton?.invoke(btn)
+                        if (popup.keepsOpen(btn)) {
+                            removeCallbacks(restore)
+                            background = pressedBackground(buttonStyle)
+                            postDelayed(restore, BUTTON_PRESSED_MS)
+                        }
+                    }
                     setOnFocusChangeListener { v, hasFocus ->
                         val s = if (hasFocus) 1.12f else 1f
                         v.animate().scaleX(s).scaleY(s).setDuration(120).start()
                     }
                 }
                 if (firstButton == null) firstButton = button
-                row.addView(button, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                rows[rowOf[index]].addView(button, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                     // 0.19.1: bottom margin was 0, which clipped the buttons' rounded
                     // corners against the popup border (field report with a screenshot).
                     setMargins(m(10), m(10), m(10), m(6))
@@ -346,7 +416,7 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
                 row.setPadding(0, 0, 0, 0)
                 header.addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
             } else {
-                addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                rows.forEach { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
             }
             // Give the first button focus once the view is attached, so there is a
             // visible highlight before the user touches the remote.
@@ -382,6 +452,7 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
 
     open fun destroy() {
         mProgressTicker = null  // the ticker stops itself on its next frame
+        mClockTicker = null     // likewise, on its next second
     }
 
     /// Resting alpha of the popup: `opacity` (0.24.0), else fully opaque.
@@ -937,6 +1008,7 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
 
             val frame = findViewById<FrameLayout>(R.id.popup_frame)
             val webView = WebView(context).apply {
+                keepOffDpad(this)
                 with(settings) {
                     loadWithOverviewMode = true
                     useWideViewPort = true
@@ -980,6 +1052,23 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
                 }
                 // The watcher signals through the document title — no JS bridge needed.
                 webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                        if (request == null) return
+                        val audioOnly = request.resources.contentEquals(
+                            arrayOf(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                        val runtimeGranted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
+                            context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        val originAllowed = WebMicrophonePolicy.allows(context, request.origin)
+                        if (audioOnly && runtimeGranted && originAllowed) {
+                            // #114: on Android 11+ the service first needs the microphone type.
+                            MicForeground.ensure(context) {
+                                request.grant(arrayOf(android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                            }
+                        } else {
+                            request.deny()
+                        }
+                    }
+
                     override fun onReceivedTitle(view: WebView?, title: String?) {
                         when (title) {
                             "pipup:videofound" -> mVideoElementFound = true
@@ -1044,6 +1133,7 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
 
             val frame = findViewById<FrameLayout>(R.id.popup_frame)
             val webView = WebView(context).apply {
+                keepOffDpad(this)
                 with(settings) {
                     javaScriptEnabled = true
                     mediaPlaybackRequiresUserGesture = false
@@ -1124,6 +1214,7 @@ sealed class PopupView(context: Context, val popup: PopupProps) : LinearLayout(c
             val (w, h) = boxSize()
             val frame = findViewById<FrameLayout>(R.id.popup_frame)
             val webView = WebView(context).apply {
+                keepOffDpad(this)
                 with(settings) {
                     javaScriptEnabled = true
                     mediaPlaybackRequiresUserGesture = false
@@ -1385,6 +1476,19 @@ video{width:100%;height:100%;object-fit:contain;background:__BG__}</style></head
 
         /// Bright fill shown on the focused popup button. White text stays readable on it.
         val DEFAULT_BUTTON_FOCUS_COLOR = Color.parseColor("#2979FF")
+
+        /// Press feedback for a button that keeps the popup open (1.2.0, #106).
+        val BUTTON_PRESSED_COLOR = Color.parseColor("#2E7D32")
+        const val BUTTON_PRESSED_MS = 500L
+
+        /// The pressed look: the button's own shape, filled green, with the focus outline.
+        fun pressedBackground(style: ButtonStyle = ButtonStyle()): GradientDrawable =
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = style.cornerRadius
+                setColor(BUTTON_PRESSED_COLOR)
+                setStroke(2, style.focusBorderColor)
+            }
 
         /// Live badge fill: a warm amber, readable under white text.
         const val DEFAULT_LIVE_BADGE_COLOR = "#FFA500"

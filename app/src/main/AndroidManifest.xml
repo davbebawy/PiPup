@@ -5,15 +5,22 @@
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- #114: the microphone for a web popup on Android 14+ (see MicForeground). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android 12+: lets the app replace itself without a confirmation dialog
          (self-update only, and the signature must match — see UpdateManager). -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 1.1.0-beta.5 (#95): read the Watch Next row of other apps (title, episode, poster).
+         A runtime permission a TV has no prompt for: granted over adb (the installers' watch-next option). -->
+    <uses-permission android:name="android.permission.READ_TV_LISTINGS" />
     <!-- Screen on (POST /power?state=on): the wake lock is a best-effort second
          attempt next to WakeActivity's setTurnScreenOn. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -30,6 +37,8 @@
          Settings. Measured: a Google TV listed 184 forceQueryable packages (Settings
          among them), so this stayed invisible during development. -->
     <queries>
+        <!-- 1.1.0-beta.5 (#95): the TV provider that holds the Watch Next row -->
+        <provider android:authorities="android.media.tv" />
         <intent>
             <action android:name="android.settings.action.MANAGE_OVERLAY_PERMISSION"/>
         </intent>
@@ -115,7 +124,7 @@
                 android:enabled="true"
                 android:exported="true"
                 android:directBootAware="true"
-                android:foregroundServiceType="specialUse">
+                android:foregroundServiceType="specialUse|microphone">
             <property
                     android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                     android:value="Displays HTTP-triggered overlay notifications on the TV"/>
@@ -178,6 +187,7 @@
             <intent-filter>
                 <action android:name="nl.rogro82.pipup.SET_CLICK_PACKAGES"/>
                 <action android:name="nl.rogro82.pipup.SET_SCREEN_TOKEN"/>
+                <action android:name="nl.rogro82.pipup.SET_WEB_MICROPHONE_ORIGINS"/>
             </intent-filter>
         </receiver>
 
@@ -193,6 +203,16 @@
                 <action android:name="android.service.notification.NotificationListenerService"/>
             </intent-filter>
         </service>
+
+        <!-- Invisible, finishes itself; only exists so the service can add the
+             microphone type while PiPup counts as visible (#114). -->
+        <activity
+                android:name=".MicrophoneActivity"
+                android:exported="false"
+                android:excludeFromRecents="true"
+                android:noHistory="true"
+                android:taskAffinity=""
+                android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
 
         <!-- Invisible, finishes itself; only exists to turn the screen on. -->
         <activity
