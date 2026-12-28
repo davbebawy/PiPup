@@ -8,7 +8,7 @@ import android.os.Handler
 import android.provider.Settings
 import android.util.Log
 
-/// TV state push (SPEC W1-W4): system properties and settings keys a controller asked to watch.
+/// TV state push: system properties and settings keys a controller asked to watch.
 ///
 /// The controller sends the list (`POST /settings?watch=prop:sys.tcl.inputid,system:recent_play_channel_id`);
 /// nothing vendor-specific is compiled in. A change is pushed as event `watch` with `key`,

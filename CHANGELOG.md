@@ -7,6 +7,13 @@ Original app by [rogro82](https://github.com/rogro82/PiPup).
 Every version below has a [GitHub release](https://github.com/mhoogenbosch/PiPup/releases) with the
 full story (English and Dutch) and the APK.
 
+## [v1.3.1-david.2] - 2026-12-27 (davbebawy fork: per-popup touch)
+Fork build, not an upstream release.
+### Added
+- **`touch`**: whether a popup without buttons takes the touches inside its window (`true`, for a page that is
+  tapped) or lets them through to the app behind it (`false`). Unset: only a full-screen popup takes them,
+  as it did before 1.3.1-david.1.
+
 ## [v1.3.1-david.1] - 2026-12-27 (davbebawy fork: upstream 1.3.1 plus TV state push plus the touch fix, signed with the fork key)
 Fork build, not an upstream release. Installs only over a PiPup signed with the fork key.
 ### Fixed

@@ -603,8 +603,18 @@ visible difference. For a frameless full-screen page:
   "media": { "web": { "uri": "http://ha.local:8123/local/clock.html", "width": 1024, "height": 600 } } }
 ```
 
-A full-screen popup never stacks. A popup without buttons takes no touches: they go to the app underneath,
-so a page in it cannot be tapped. On Android 12+ with a touch screen it is therefore slightly see-through.
+A full-screen popup never stacks. It takes every touch away from the app underneath for as long as it is
+up, so a page in it can be tapped; `"touch": false` lets the touches through instead.
+
+#### Touch (`touch`)
+
+On a device with a touch screen (a tablet, an intercom panel) a popup without buttons lets touches through
+to the app behind it, so an overlay in a corner does not block what is under it. A full-screen popup takes
+them. `touch` overrides that: `true` for a page that has to be tapped (a talk button, a small dashboard),
+`false` to look through a full-screen one. A popup with buttons always takes touches. On Android 12 and later
+Android only passes touches through a window that is slightly see-through, so there such a popup is drawn at
+the most opaque level Android allows (0.8 by default), and where two of them overlap touches may still be
+blocked; on a TV without a touch screen nothing changes.
 
 #### Camera wall (`grid`)
 

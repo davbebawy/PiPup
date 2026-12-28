@@ -101,7 +101,7 @@ class PiPupService : Service(), WebServer.Handler {
     private val mWatcher by lazy {
         Watcher(this, mHandler) { c -> emit("watch", mapOf("key" to c.id, "old" to c.old, "new" to c.new)) }
     }
-    /// Job results from a shell script on the TV (SPEC W5):
+    /// Job results from a shell script on the TV:
     /// `am broadcast -a nl.rogro82.pipup.JOB --es kind <k> --es run <id> --es result <r>`.
     /// Registered with the DUMP permission: the shell holds it, apps do not, so no
     /// installed app can fake a job result.
@@ -952,9 +952,9 @@ class PiPupService : Service(), WebServer.Handler {
     private fun keyOf(id: String?): String = id?.takeIf { it.isNotEmpty() } ?: ""
 
     /// Window of one popup (0.24.0): sized to its content and placed by gravity, so
-    /// several popups sit side by side. Only a popup with buttons takes input.
+    /// several popups sit side by side. Which input it takes: WindowInput.kt.
     private fun windowParams(popup: PopupProps, key: String): WindowManager.LayoutParams {
-        val passTouches = popup.buttons.isEmpty() && passesTouches(
+        val passTouches = !takesTouches(popup, Build.VERSION.SDK_INT) && canPassTouches(
             Build.VERSION.SDK_INT, packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN))
         val params = placedWindowParams(popup, key, passTouches)
         // Android 12+ blocks a touch through a more opaque overlay of another app
