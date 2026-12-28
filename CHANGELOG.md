@@ -7,8 +7,9 @@ Original app by [rogro82](https://github.com/rogro82/PiPup).
 Every version below has a [GitHub release](https://github.com/mhoogenbosch/PiPup/releases) with the
 full story (English and Dutch) and the APK.
 
-## [v1.3.1-david.2] - 2026-12-27 (davbebawy fork: per-popup touch)
-Fork build, not an upstream release.
+## [v1.4.0-david.1] - 2026-12-27 (davbebawy fork: upstream 1.4.0-beta.1 plus TV state push plus touch, signed with the fork key)
+Fork build, not an upstream release. Named without `beta`: Home Assistant sorts 1.4.0-david.1 below
+1.4.0-beta.1-david.1 and would never offer the next one.
 ### Added
 - **`touch`**: whether a popup without buttons takes the touches inside its window (`true`, for a page that is
   tapped) or lets them through to the app behind it (`false`). Unset: only a full-screen popup takes them,
@@ -36,6 +37,17 @@ Fork build, not an upstream release. Installs only over a PiPup signed with the 
 - CI: a tag with `-david.` is a full release, not a prerelease, so the app's updater and ha-pipup offer it.
 
 ## [Unreleased]
+
+## [v1.4.0-beta.1] — 2026-12-27 (test release: a start popup behind the icon; a sound without a popup)
+A **prerelease**. Works with ha-pipup 2.2.0; nothing to change in your automations.
+### Added
+- **A start popup** (#115, idea and first version by @pergolafabio): save one popup with `POST /launcher`
+  (the same JSON as `/notify`) and a tap on PiPup's icon shows it instead of the status screen, for example
+  to get a dashboard back. `DELETE /launcher` forgets it. While one is saved, a second icon "PiPup settings"
+  leads to the status screen. With nothing saved the icon does what it always did.
+- **Sound-only playback** via `POST /sound?sound=default&soundVolume=0.8`, with `action=stop` to stop
+  the current sound. This reuses PiPup's notification sound player without showing or redrawing a popup.
+  By @pergolafabio (#113).
 
 ## [v1.3.1] — 2026-12-27 (the microphone in a web popup on Android 11 and later)
 The stable release of 1.3.1-beta.1 (below). Works with ha-pipup 2.2.0; nothing to change in your
