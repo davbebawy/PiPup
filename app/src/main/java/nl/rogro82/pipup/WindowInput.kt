@@ -4,11 +4,10 @@ import android.os.Build
 import android.view.WindowManager
 
 /// Whether a popup takes the touches inside its window. With buttons it always does. Without, `touch`
-/// decides; unset, only a full-screen popup takes them (there is nothing to reach behind it), and
-/// not below Android 8, where a popup without buttons has always let everything through.
+/// decides; unset, it takes them from Android 8 on and lets them through below (TYPE_SYSTEM_ALERT
+/// there swallowed the remote's keys as well, reported on Android 6).
 internal fun takesTouches(popup: PopupProps, sdk: Int): Boolean =
-    popup.buttons.isNotEmpty() ||
-        (popup.touch ?: (popup.coversScreen && sdk >= Build.VERSION_CODES.O))
+    popup.buttons.isNotEmpty() || (popup.touch ?: (sdk >= Build.VERSION_CODES.O))
 
 /// Whether this device can hand a touch on a popup to the app behind it at no cost to the picture.
 /// Up to Android 11 it can. Since Android 12 the system only passes a touch through another app's

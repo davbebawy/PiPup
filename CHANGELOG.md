@@ -7,36 +7,108 @@ Original app by [rogro82](https://github.com/rogro82/PiPup).
 Every version below has a [GitHub release](https://github.com/mhoogenbosch/PiPup/releases) with the
 full story (English and Dutch) and the APK.
 
-## [v1.4.0-david.1] - 2026-12-27 (davbebawy fork: upstream 1.4.0-beta.1 plus TV state push plus touch, signed with the fork key)
-Fork build, not an upstream release. Named without `beta`: Home Assistant sorts 1.4.0-david.1 below
-1.4.0-beta.1-david.1 and would never offer the next one.
-### Added
-- **`touch`**: whether a popup without buttons takes the touches inside its window (`true`, for a page that is
-  tapped) or lets them through to the app behind it (`false`). Unset: only a full-screen popup takes them,
-  as it did before 1.3.1-david.1.
-
-## [v1.3.1-david.1] - 2026-12-27 (davbebawy fork: upstream 1.3.1 plus TV state push plus the touch fix, signed with the fork key)
-Fork build, not an upstream release. Installs only over a PiPup signed with the fork key.
-### Fixed
-- **A popup without buttons no longer swallows touches on Android 8+.** On a touch screen the app behind
-  could not be tapped anywhere inside the popup's window, transparent parts included. Such a popup now
-  sets `FLAG_NOT_TOUCHABLE` up to Android 11 (v0.15.0 did it below Android 8 only). On Android 12+ it does
-  so only on a device with a touch screen, and shows the popup at the opacity Android still lets touches
-  through (0.8 by default); TVs keep solid popups. A web page in a popup without buttons can no longer be
-  tapped there.
-
-## [v1.0.0-david.1] - 2026-12-08 (davbebawy fork: upstream 1.0.0 plus the unreleased in-place fix plus TV state push, signed with the fork key)
-Fork build, not an upstream release. Installs only over a PiPup signed with the fork key.
-### Added
-- TV state push: `POST /settings?watch=` takes a list of system properties and settings keys; each
-  change is pushed as event `watch` (`key`, `old`, `new`) and `/state.watch` holds the current values.
-  Settings keys are observed, properties read every 500 ms only while one is watched.
-- Job results from a shell script: broadcast `nl.rogro82.pipup.JOB` (`kind`, `run`, `result`) is
-  pushed as event `job`; only a sender with `DUMP` (the adb shell) gets through.
-### Changed
-- CI: a tag with `-david.` is a full release, not a prerelease, so the app's updater and ha-pipup offer it.
+## [v1.6.0-david.1] - 2026-12-31 (davbebawy fork: upstream 1.6.0-beta.1 plus the adb-set watch list)
+Fork build, not an upstream release: the code of the pull request, signed with the fork's key. `/settings?watch=` and
+the `JOB` broadcast of the older fork builds are gone.
 
 ## [Unreleased]
+### Added
+- **TV state push** (#119): PiPup can follow system properties and settings keys, such as the HDMI input or the
+  antenna channel of a TCL. The list is set over adb only and is empty until you set one. Each change is pushed to
+  the webhook as `watch` (`key`, `old`, `new`), and `/state.watch` has the current values.
+
+## [v1.6.0-beta.1] — 2026-12-31 (test release: popups that let touches through)
+A **prerelease**, on top of 1.5.1-beta.1 (below). Nothing to change in your automations. Goes with ha-pipup 2.3.0b2.
+### Added
+- **`touch: false`** (#128, by @davbebawy): a popup without buttons lets the touches inside its window through to the app behind it.
+  On Android 8 and later such a popup takes every touch, transparent parts included, so a corner overlay on a
+  tablet or intercom panel blocked what was under it. Unset nothing changes. On Android 12 and later such a popup is drawn slightly
+  see-through, because Android passes no touches through otherwise; without a touch screen nothing changes there.
+### Fixed
+- **Accessibility settings written over adb could land in the wrong profile** (#126, found by @davbebawy): the
+  installers and the commands PiPup shows now use `--user 0` for `settings` too.
+
+## [v1.5.1-beta.1] — 2026-12-30 (test release: grants for the main profile, and the app says who it is)
+A **prerelease**. Nothing to change in your automations. Goes with ha-pipup 2.3.0b1, and works with 2.2.0.
+### Added
+- **`source` in `/state`**: always `mhoogenbosch/PiPup`. ha-pipup (≥ 2.3.0b1) uses it to tell this app from
+  another PiPup on the same port, and shows a repair for the other one.
+### Fixed
+- **Permissions given over adb could land in the wrong profile** (#126, found by @Nazze): `install.sh`,
+  `install.ps1` and the commands PiPup shows now pass `--user 0`. Without it, `appops` uses the profile on
+  screen, for instance a Google TV kids profile.
+### Docs
+- Readme: a new layout, with contents, a short list of what the app can do instead of the long one, a table of
+  all endpoints, and sections of their own for `/sound` and `/update`. Old links keep working.
+- Readme fixes: `foreground` was missing from the webhook events, and *TV control* still said PiPup cannot see
+  which app is in front.
+
+## [v1.5.0] — 2026-12-30 (smoother popups, video that reconnects, Fix buttons for the optional grants)
+The stable release of 1.5.0-beta.1 and 1.4.1-beta.1 (below), with the same code. There is no separate stable
+1.4.1. Works with ha-pipup 2.2.0; nothing to change in your automations, unless a web page of your own calls
+PiPup from JavaScript: that is refused now (see 1.4.1-beta.1).
+### Added
+- **Fix buttons for what plays, the app in front and notifications** (#94, by @enboig), and **a video popup
+  that reconnects**: see 1.5.0-beta.1. The buttons for what plays and the app in front are confirmed on a
+  Nokia 8010 (Android 14).
+### Fixed
+- **Popup animations dropped frames**, and the other fixes from a review of the whole app: see 1.4.1-beta.1.
+
+## [v1.5.0-beta.1] — 2026-12-29 (test release: Fix buttons for the optional grants, video that reconnects)
+A **prerelease**, on top of 1.4.1-beta.1 (below). Works with ha-pipup 2.2.0; nothing to change in your
+automations.
+### Added
+- **Fix buttons for what plays, the app in front and notifications** (#94, by @enboig). Access to media
+  sessions and usage access could only be given over adb. Where the TV has a settings screen for them, the
+  status screen now has a **Fix** button that opens it, and `POST /permissions/fix?what=media|usage` does the
+  same; elsewhere it shows the adb command. On Android 13 and later a button asks for the notification
+  permission. All three are optional and never shown as a problem. `/state.permissions` has `media` and
+  `notifications`.
+- **A video popup reconnects when its stream breaks**, as a WHEP popup already did: after 1, 2, 4 and then
+  every 8 seconds, at most 30 times in a row (5 if it never showed a picture). A refused login is not repeated. Before, it stayed on its last picture. Tested on a Fire TV
+  Stick with an RTSP camera: connection refused, accepted but closed, and gone for a second.
+### Fixed
+- **A Fix button that did nothing** on a TV without that settings screen (#94, by @enboig; measured on a Mi
+  Box 4 with Android 9). The status screen now shows the adb command there.
+
+## [v1.4.1-beta.1] — 2026-12-29 (test release: smoother popups, fixes from a full review)
+A **prerelease**. Works with ha-pipup 2.2.0; nothing to change in your automations. The fixes come from a
+review of the whole app.
+### Changed
+- **Requests from a web page are refused** (403): the API is for controllers on your network, such as Home
+  Assistant. A page of your own that calls PiPup from JavaScript in a browser no longer works; let Home
+  Assistant or another controller make the call.
+- **The updater installs only PiPup itself**, checked on the package name besides the signing key, and
+  refuses a download of unreasonable size.
+- A poster larger than the screen is scaled down to fit it, also with `posterMode: center`. An uploaded
+  image is kept at up to 2048 pixels, or twice `imageWidth` if that is more (was 4096).
+### Fixed
+- **Popup animations dropped frames** while PiPup reported to Home Assistant. Measured on a Fire TV Stick:
+  with two popups shortly after each other the first one's animation hitched every time; with the report
+  built on a thread of its own, as now, in 2 of 12.
+- **A video or page could keep running without a popup** when its window was refused (no overlay
+  permission): sound without a picture, out of reach of `/cancel`.
+- **A crashed web page took the whole app down** on Android 8 and later. Now only that popup is removed
+  (reason `web_page_crashed`).
+- **`/launch` answered "launched" while Android had blocked it** (Android 10 and later, without the overlay
+  permission): the answer now says so, with `maybeBlocked: true` and what is missing.
+- **The `home` and `back` keys needed Android 9** for no reason; with the accessibility service on they now
+  work on Android 6 to 8.1 too.
+- A poster that is still loading is stopped with its popup, and its memory is freed.
+- A new release is announced only once its APK is there.
+- `/sound` answers 200 instead of 500 when the sound is still queued; a chunked request body is refused at
+  once instead of after 5 seconds; `/media/seek?by=+10000` works with an unescaped plus.
+- `/permissions/fix?what=next` no longer opens the second screen-off route when the first one works.
+- `/state`: `firstFrameMs` and `mediaError` are always those of the last popup, and PiPup's invisible
+  microphone screen is no longer reported as the app in front.
+- The status screen's last English lines are in Dutch on a Dutch TV.
+
+## [v1.4.0] — 2026-12-28 (a start popup behind the icon; a sound without a popup)
+The stable release of 1.4.0-beta.1 (below), with the same code. Works with ha-pipup 2.2.0; nothing to
+change in your automations.
+### Added
+- **A start popup** (#115) and **sound-only playback** (#113), both by @pergolafabio: see beta.1. Confirmed
+  by @pergolafabio on an indoor panel, and tested on a Fire TV Stick (Fire OS 7).
 
 ## [v1.4.0-beta.1] — 2026-12-27 (test release: a start popup behind the icon; a sound without a popup)
 A **prerelease**. Works with ha-pipup 2.2.0; nothing to change in your automations.

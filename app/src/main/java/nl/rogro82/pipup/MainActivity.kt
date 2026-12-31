@@ -186,7 +186,7 @@ class MainActivity : Activity() {
                 if (overlay) null
                 else if (overlayBlocked) R.string.permission_overlay_blocked
                 else R.string.permission_overlay_why,
-                Permissions.KEY_OVERLAY.takeIf { !overlay && !overlayBlocked },
+                Permissions.KEY_OVERLAY.takeIf { !overlay && canFix(it) },
                 Permissions.adbCommand(Permissions.KEY_OVERLAY).takeIf { !overlay }
             ))
             val install = Permissions.granted(this@MainActivity, Permissions.KEY_INSTALL) == true
@@ -200,7 +200,7 @@ class MainActivity : Activity() {
                     false, false,
                     if (installBlocked) R.string.permission_install_blocked
                     else R.string.permission_install_why,
-                    Permissions.KEY_INSTALL.takeIf { !installBlocked },
+                    Permissions.KEY_INSTALL.takeIf { canFix(it) },
                     Permissions.adbCommand(Permissions.KEY_INSTALL)
                 ))
             }
@@ -210,17 +210,45 @@ class MainActivity : Activity() {
             } else {
                 // whichever route has a real screen on this device; adb otherwise
                 val fixKey = listOf(Permissions.KEY_ADMIN, Permissions.KEY_ACCESSIBILITY)
-                    .firstOrNull { Permissions.fixIntent(this@MainActivity, it) != null }
+                    .firstOrNull { canFix(it) }
                 add(Row(
                     getString(R.string.permission_power), false, true,
                     R.string.permission_power_why, fixKey,
                     if (fixKey == null) Permissions.adbCommand(Permissions.KEY_ADMIN) else null
                 ))
             }
+            // 1.5.0 (#94): the grants that were adb-only, with a Fix button where the device has
+            // a screen for them. Optional, so never yellow: popups work without them. No row
+            // where the device cannot have it (null).
+            fun optionalRow(key: String, label: Int, why: Int, find: Int) {
+                val ok = Permissions.granted(this@MainActivity, key) ?: return
+                val fixKey = key.takeIf { !ok && canFix(it) }
+                add(Row(
+                    if (ok) getString(R.string.permission_line_ok, getString(label)) else getString(label),
+                    ok, true,
+                    when { ok -> null; fixKey != null -> find; else -> why }, fixKey,
+                    if (!ok && fixKey == null) Permissions.adbCommand(key) else null
+                ))
+            }
+            optionalRow(Permissions.KEY_MEDIA, R.string.permission_media,
+                R.string.permission_media_why, R.string.permission_media_find)
+            optionalRow(Permissions.KEY_USAGE, R.string.permission_usage,
+                R.string.permission_usage_why, R.string.permission_usage_find)
+            // Android 13+: a runtime prompt, which this visible activity may show itself
+            Permissions.granted(this@MainActivity, Permissions.KEY_NOTIFICATIONS)?.let { ok ->
+                add(Row(
+                    if (ok) getString(R.string.permission_line_ok, getString(R.string.permission_notifications))
+                    else getString(R.string.permission_notifications),
+                    ok, true,
+                    if (ok) null else R.string.permission_notifications_why,
+                    Permissions.KEY_NOTIFICATIONS.takeIf { !ok && it !in mFixFailed },
+                    if (ok) null else Permissions.adbCommand(Permissions.KEY_NOTIFICATIONS)
+                ))
+            }
         }
 
         // Cheap redraw guard: rebuilding every 2s would fight the DPAD for focus.
-        val signature = rows.joinToString("|") { "${it.label}${it.ok}${it.fixKey}" }
+        val signature = rows.joinToString("|") { "${it.label}${it.ok}${it.fixKey}${it.why}" }
         if (signature == mPermissionSignature) return
         mPermissionSignature = signature
 
@@ -229,6 +257,9 @@ class MainActivity : Activity() {
             panel.addView(permissionRow(row.label, row.ok, row.optional, row.why, row.fixKey, row.adb))
         }
     }
+
+    private fun canFix(key: String): Boolean =
+        key !in mFixFailed && Permissions.fixIntent(this, key) != null
 
     private fun permissionRow(
         label: String, ok: Boolean, optional: Boolean,
@@ -268,7 +299,10 @@ class MainActivity : Activity() {
                 Button(this).apply {
                     text = getString(R.string.permission_fix)
                     isFocusable = true
-                    setOnClickListener { Permissions.launchFix(this@MainActivity, fixKey) }
+                    setOnClickListener {
+                        if (fixKey == Permissions.KEY_NOTIFICATIONS) requestNotificationPermission()
+                        else if (!Permissions.launchFix(this@MainActivity, fixKey)) fixFailed(fixKey)
+                    }
                 },
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -285,6 +319,36 @@ class MainActivity : Activity() {
             })
         }
         return row
+    }
+
+    /// Never a press that visibly does nothing: from now on the row shows the adb command
+    /// instead of the button, until this screen is opened anew.
+    private val mFixFailed = mutableSetOf<String>()
+
+    private fun fixFailed(key: String) {
+        mFixFailed.add(key)
+        refreshPermissions()
+    }
+
+    /// Android 13+ (1.5.0, #94): the one permission that is a prompt, not a settings screen.
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        try {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
+        } catch (ex: Throwable) {
+            android.util.Log.e(LOG_TAG, "Cannot ask for the notification permission: ${ex.message}")
+            fixFailed(Permissions.KEY_NOTIFICATIONS)
+        }
+    }
+
+    /// After two refusals Android answers "denied" without showing anything: only then is
+    /// there something to say. An empty result means the prompt was interrupted.
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_NOTIFICATIONS || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val denied = grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_DENIED
+        if (denied && !shouldShowRequestPermissionRationale(android.Manifest.permission.POST_NOTIFICATIONS))
+            fixFailed(Permissions.KEY_NOTIFICATIONS)
     }
 
     /// Live status block below the server address. Fetched from the service's own
@@ -379,5 +443,6 @@ class MainActivity : Activity() {
         const val REFRESH_INTERVAL_MS = 2000L
         private const val LOG_TAG = "PiPup"
         private const val REQ_INSTALL_CONFIRM = 4101
+        private const val REQ_NOTIFICATIONS = 4102
     }
 }

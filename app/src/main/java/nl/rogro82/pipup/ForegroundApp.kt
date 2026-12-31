@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 ///
 /// Needs usage access, which a TV has no settings screen for; it is granted over adb:
 ///
-///     adb shell appops set nl.rogro82.pipup GET_USAGE_STATS allow
+///     adb shell appops set --user 0 nl.rogro82.pipup GET_USAGE_STATS allow
 ///
 /// Without it everything here answers null and nothing is read. With it, the app reads the
 /// "moved to the front" events Android keeps (UsageStatsManager.queryEvents): package names
@@ -140,9 +140,11 @@ object ForegroundApp {
     }
 }
 
+private val INVISIBLE_ACTIVITIES = listOf("WakeActivity", "MicrophoneActivity")
+
 /// The newest "moved to the front" event wins over [previous]; the same app as before keeps
-/// its `since`. PiPup's own WakeActivity is skipped: it is invisible and only turns the screen
-/// on, the app under it stays the one in front.
+/// its `since`. PiPup's own WakeActivity and MicrophoneActivity are skipped: they are invisible
+/// and last a moment, the app under them stays the one in front.
 internal fun latestFront(
     previous: ForegroundApp.Seen?,
     events: List<ForegroundApp.Front>,
@@ -151,7 +153,7 @@ internal fun latestFront(
     var result = previous
     for (event in events.sortedBy { it.time }) {
         val pkg = event.pkg?.takeIf { it.isNotEmpty() } ?: continue
-        if (pkg == ownPackage && event.cls?.endsWith("WakeActivity") == true) continue
+        if (pkg == ownPackage && INVISIBLE_ACTIVITIES.any { event.cls?.endsWith(it) == true }) continue
         val current = result
         if (current != null && event.time < current.since) continue
         if (current == null || current.pkg != pkg) result = ForegroundApp.Seen(pkg, event.time)

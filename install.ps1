@@ -118,20 +118,20 @@ function Get-Components {
 
 function Enable-Accessibility {
     param([string]$Target, [string]$Component, [string]$Label)
-    $current = ((adb -s $Target shell 'settings get secure enabled_accessibility_services' 2>$null) -join '').Trim()
+    $current = ((adb -s $Target shell 'settings get --user 0 secure enabled_accessibility_services' 2>$null) -join '').Trim()
     if (Test-Component $current $Component) {
         Write-Ok "$Label already enabled"
         return
     }
     $merged = (@(Get-Components $current) + $Component) -join ':'
-    adb -s $Target shell "settings put secure enabled_accessibility_services $merged" | Out-Null
-    adb -s $Target shell 'settings put secure accessibility_enabled 1' | Out-Null
+    adb -s $Target shell "settings put --user 0 secure enabled_accessibility_services $merged" | Out-Null
+    adb -s $Target shell 'settings put --user 0 secure accessibility_enabled 1' | Out-Null
     Write-Ok "$Label enabled"
 }
 
 function Disable-Accessibility {
     param([string]$Target, [string]$Component, [string]$Label)
-    $current = ((adb -s $Target shell 'settings get secure enabled_accessibility_services' 2>$null) -join '').Trim()
+    $current = ((adb -s $Target shell 'settings get --user 0 secure enabled_accessibility_services' 2>$null) -join '').Trim()
     if (-not (Test-Component $current $Component)) {
         Write-Ok "$Label already off"
         return
@@ -139,9 +139,9 @@ function Disable-Accessibility {
     $short = $Component.Replace("/$Package.", '/.')
     $kept = (@(Get-Components $current) | Where-Object { $_ -ne $Component -and $_ -ne $short }) -join ':'
     if ($kept) {
-        adb -s $Target shell "settings put secure enabled_accessibility_services $kept" | Out-Null
+        adb -s $Target shell "settings put --user 0 secure enabled_accessibility_services $kept" | Out-Null
     } else {
-        adb -s $Target shell 'settings delete secure enabled_accessibility_services' | Out-Null
+        adb -s $Target shell 'settings delete --user 0 secure enabled_accessibility_services' | Out-Null
     }
     Write-Ok "$Label switched off"
 }
@@ -222,14 +222,15 @@ foreach ($device in $Devices) {
     }
     Write-Ok "installed $(Split-Path $Apk -Leaf)"
 
-    # The two app-ops that a reinstall resets and the app cannot set itself.
-    adb -s $target shell "appops set $Package SYSTEM_ALERT_WINDOW allow" | Out-Null
+    # The two app-ops that a reinstall resets and the app cannot set itself. --user 0:
+    # without it appops takes the profile on screen, a kids profile for instance (#126).
+    adb -s $target shell "appops set --user 0 $Package SYSTEM_ALERT_WINDOW allow" | Out-Null
     Write-Ok 'overlay permission granted'
-    adb -s $target shell "appops set $Package REQUEST_INSTALL_PACKAGES allow" | Out-Null
+    adb -s $target shell "appops set --user 0 $Package REQUEST_INSTALL_PACKAGES allow" | Out-Null
     Write-Ok 'self-update permission granted'
 
     # TCL only; every other brand answers "Unknown operation string", which is fine.
-    $autostart = (adb -s $target shell "cmd appops set $Package android:auto_start allow" 2>&1) -join ' '
+    $autostart = (adb -s $target shell "cmd appops set --user 0 $Package android:auto_start allow" 2>&1) -join ' '
     if ($autostart -match 'Unknown operation string') {
         Write-Host '  .  no vendor auto-start op on this device (normal outside TCL)'
     } else {
@@ -271,10 +272,10 @@ foreach ($device in $Devices) {
         } else {
             # Android < 8 has no `cmd notification allow_listener`; there the setting itself
             # is the list (from 8 on it is only a mirror, so it is not written there)
-            $listeners = ((adb -s $target shell 'settings get secure enabled_notification_listeners' 2>$null) -join '').Trim()
+            $listeners = ((adb -s $target shell 'settings get --user 0 secure enabled_notification_listeners' 2>$null) -join '').Trim()
             if (-not (Test-Component $listeners $MediaComponent)) {
                 $merged = if ($listeners -and $listeners -ne 'null') { "${listeners}:$MediaComponent" } else { $MediaComponent }
-                adb -s $target shell "settings put secure enabled_notification_listeners $merged" | Out-Null
+                adb -s $target shell "settings put --user 0 secure enabled_notification_listeners $merged" | Out-Null
             }
         }
         if (((adb -s $target shell 'getprop ro.config.low_ram' 2>$null) -join '').Trim() -eq 'true') {
@@ -286,7 +287,7 @@ foreach ($device in $Devices) {
 
     # 1.0.0 (#88): usage access, for `foreground` in /state. A TV has no screen for it.
     if ($Apps) {
-        adb -s $target shell "appops set $Package GET_USAGE_STATS allow" | Out-Null
+        adb -s $target shell "appops set --user 0 $Package GET_USAGE_STATS allow" | Out-Null
         Write-Host '  - usage access requested (verifying below)'
     }
 
@@ -301,7 +302,7 @@ foreach ($device in $Devices) {
     # 1.0.0 (#89): the same service takes the picture for GET /screen.jpg.
     $clickList = $null
     if ($Click -or $Screen) {
-        $current = ((adb -s $target shell 'settings get secure enabled_accessibility_services' 2>$null) -join '').Trim()
+        $current = ((adb -s $target shell 'settings get --user 0 secure enabled_accessibility_services' 2>$null) -join '').Trim()
         if (Test-Component $current $ControlComponent) {
             # Switch it off and on again. After an app update Android keeps binding an
             # enabled service with the old version's capabilities: beta.1 -> beta.2 had no tap.

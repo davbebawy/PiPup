@@ -68,6 +68,8 @@ object MediaSessions {
         context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
 
     /// The active sessions in Android's priority order, or null without access.
+    fun hasAccess(context: Context): Boolean = controllers(context) != null
+
     private fun controllers(context: Context): List<MediaController>? = try {
         manager(context).getActiveSessions(component(context))
     } catch (_: SecurityException) {
@@ -78,10 +80,10 @@ object MediaSessions {
     }
 
     /// Why there is no access: Android ignores the grant on low-RAM devices.
-    private fun reason(context: Context): String {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        return if (am.isLowRamDevice) "low_ram" else "not_granted"
-    }
+    private fun reason(context: Context): String = if (lowRam(context)) "low_ram" else "not_granted"
+
+    fun lowRam(context: Context): Boolean =
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice
 
     fun unavailableMessage(context: Context): String = when (reason(context)) {
         "low_ram" -> "this device is marked low-RAM, and Android gives no app access to media sessions there"
@@ -402,7 +404,7 @@ object MediaSessions {
             return TvControl.Result(false, 400, "give exactly one of ms=<position in ms> or by=<+/- ms>")
         }
         val absolute = ms?.let { it.toLongOrNull() ?: return TvControl.Result(false, 400, "ms must be a whole number") }
-        val relative = by?.let { it.removePrefix("+").toLongOrNull() ?: return TvControl.Result(false, 400, "by must be a whole number") }
+        val relative = by?.let { parseOffset(it) ?: return TvControl.Result(false, 400, "by must be a whole number") }
         if (absolute != null && absolute < 0) return TvControl.Result(false, 400, "ms must be 0 or more")
         val (found, missing) = commandSessionFor(context, pkg)
             ?: return TvControl.Result(false, 501, unavailableMessage(context))
@@ -497,6 +499,9 @@ object MediaSessions {
             }
         }
     }
+
+    /// `+10000`, `-10000` or `10000`. An unescaped + in a URL arrives as a space (1.4.1).
+    internal fun parseOffset(by: String): Long? = by.trim().removePrefix("+").toLongOrNull()
 
     private fun scheduleCheck() {
         if (checkPending) return

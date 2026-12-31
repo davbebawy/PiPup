@@ -97,23 +97,9 @@ class PiPupService : Service(), WebServer.Handler {
         }
     }
     private val mVolumePush = Runnable { emit("volume_changed") }
-    /// TV state push: watched properties and settings keys, each change pushed as "watch".
+    /// TV state push (#119): the adb-set properties and settings keys, each change pushed as "watch".
     private val mWatcher by lazy {
         Watcher(this, mHandler) { c -> emit("watch", mapOf("key" to c.id, "old" to c.old, "new" to c.new)) }
-    }
-    /// Job results from a shell script on the TV:
-    /// `am broadcast -a nl.rogro82.pipup.JOB --es kind <k> --es run <id> --es result <r>`.
-    /// Registered with the DUMP permission: the shell holds it, apps do not, so no
-    /// installed app can fake a job result.
-    private val mJobReceiver = object : android.content.BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            intent ?: return
-            emit("job", mapOf(
-                "kind" to intent.getStringExtra("kind"),
-                "run" to intent.getStringExtra("run"),
-                "result" to intent.getStringExtra("result")
-            ))
-        }
     }
     /// Permissions as last pushed; a difference is pushed as a "permissions" event.
     @Volatile private var mLastPermissions: Map<String, Any?>? = null
@@ -125,6 +111,8 @@ class PiPupService : Service(), WebServer.Handler {
     @Volatile private var mLastFirstFrameMs: Long? = null
     /// last stream error of the newest popup (whep, 0.25.0): null while fine
     @Volatile private var mLastMediaError: String? = null
+    /// Builds and hands over the pushes, one at a time and in order (1.4.1), see [emit].
+    private val mPushExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val mPopupsShown = java.util.concurrent.atomic.AtomicLong(0)
     private val mStartedAt: Long = SystemClock.elapsedRealtime()
     private lateinit var mWebServer: WebServer
@@ -191,11 +179,8 @@ class PiPupService : Service(), WebServer.Handler {
         ForegroundApp.onChange = { emit("foreground") }
         ForegroundApp.start(this)
         MediaSessions.start(this)
-        androidx.core.content.ContextCompat.registerReceiver(
-            this, mJobReceiver, android.content.IntentFilter(ACTION_JOB),
-            android.Manifest.permission.DUMP, mHandler,
-            androidx.core.content.ContextCompat.RECEIVER_EXPORTED
-        )
+        // TV state push (#119): nothing runs until a list is set over adb
+        Watch.onListChanged = { mHandler.post { startWatcher() } }
         startWatcher()
 
         // Android < 12: the installer wants an on-screen confirmation. See
@@ -306,12 +291,12 @@ class PiPupService : Service(), WebServer.Handler {
         runCatching { unregisterReceiver(mDreamReceiver) }
         runCatching { unregisterReceiver(mScreenReceiver) }
         runCatching { unregisterReceiver(mVolumeReceiver) }
-        runCatching { unregisterReceiver(mJobReceiver) }
-        runCatching { mWatcher.stop() }
         // 2026-10-08: overlay windows, popup timers and queued requests outlived the
         // service, and the update callback kept pointing at it. Each step guarded:
         // onDestroy must never throw.
         runCatching { removeAllPopups(reason = "service_stopped") }
+        Watch.onListChanged = null
+        runCatching { mWatcher.stop() }
         runCatching { mHandler.removeCallbacksAndMessages(null) }
         runCatching { mRequestHandler.removeCallbacksAndMessages(null) }
         runCatching { UpdateManager.onPendingUserAction = null }
@@ -319,6 +304,8 @@ class PiPupService : Service(), WebServer.Handler {
         runCatching { MediaSessions.onChange = null }
         runCatching { ForegroundApp.onChange = null; ForegroundApp.stop() }
         runCatching { SoundPlayer.stop(this) }
+        // the "service_stopped" pushes above still go out; nothing new is taken
+        runCatching { mPushExecutor.shutdown() }
         super.onDestroy()
 
         mWatchdogHandler.removeCallbacksAndMessages(null)
@@ -675,30 +662,22 @@ class PiPupService : Service(), WebServer.Handler {
         System.currentTimeMillis()
     )
 
+    /// Start the adb-set watch list, or restart it when it changed.
+    private fun startWatcher() {
+        val keys = Watch.stored(this)
+        // the same list again: a restart would blank the values for a moment
+        if (keys == mWatcher.keys) return
+        mWatcher.start(keys)
+        // the first reads are not pushed as changes: hand the controller all of them
+        emit("settings")
+    }
+
     /// Push target and update source from prefs into the objects that use them.
     private fun loadSettings() {
         val p = prefs()
         Pusher.url = p.getString(PREF_WEBHOOK, null)
         UpdateManager.source = p.getString(PREF_UPDATE_SOURCE, null)
             ?.takeIf { UpdateManager.isValidSource(it) } ?: UpdateManager.DEFAULT_SOURCE
-    }
-
-    /// Start (or restart) the watch list stored in prefs. A stored list that no longer
-    /// parses watches nothing rather than failing the service start.
-    private fun startWatcher() {
-        val keys = try {
-            Watch.parse(prefs().getString(PREF_WATCH, null))
-        } catch (ex: IllegalArgumentException) {
-            Log.w(LOG_TAG, "stored watch list ignored: ${ex.message}")
-            emptyList()
-        }
-        mHandler.post {
-            // Sync re-sends the same list: a restart would blank the values for a moment
-            if (keys == mWatcher.keys) return@post
-            mWatcher.start(keys)
-            // the first reads are not pushed as changes: hand the controller all of them
-            emit("settings")
-        }
     }
 
     /// GET/POST /settings: persistent device settings, POSTed as query parameters,
@@ -731,15 +710,6 @@ class PiPupService : Service(), WebServer.Handler {
                 }
                 prefs().edit().putString(PREF_UPDATE_SOURCE, v.ifEmpty { null }).apply()
             }
-            // watch (TV state push): comma list of prop:<name>, system:|secure:|global:<key>;
-            // empty = watch nothing
-            session.parameters["watch"]?.firstOrNull()?.let { v ->
-                try { Watch.parse(v) } catch (ex: IllegalArgumentException) {
-                    return InvalidRequest(ex.message)
-                }
-                prefs().edit().putString(PREF_WATCH, v.ifEmpty { null }).apply()
-                startWatcher()
-            }
             loadSettings()
             // a controller that just set its webhook gets the current state at once
             if (session.parameters.containsKey("webhook")) emit("settings")
@@ -750,7 +720,6 @@ class PiPupService : Service(), WebServer.Handler {
             Json.writeValueAsString(mapOf(
                 "updateChecks" to updateChecksEnabled(),
                 "updateSource" to UpdateManager.source,
-                "watch" to prefs().getString(PREF_WATCH, null),
                 // the URL itself is the controller's secret: say whether one is set, not what
                 "webhook" to !Pusher.url.isNullOrBlank()
             ))
@@ -1073,11 +1042,21 @@ class PiPupService : Service(), WebServer.Handler {
         }
     }
 
+    /// Whether [view] in slot [key] shows the popup /state calls `lastPopup`.
+    private fun isNewest(view: PopupView, key: String): Boolean =
+        mShown[key]?.let { it.view === view && it.props === mLastPopup } ?: false
+
     /// Build the view of [popup] and wire its callbacks to slot [key].
     private fun buildView(popup: PopupProps, key: String): PopupView {
         val view = PopupView.build(this, popup)
-        view.onFirstFrame = { ms -> mLastFirstFrameMs = ms }
-        view.onMediaError = { msg -> mLastMediaError = msg }
+        // Only the newest popup writes these (1.4.1): with two on screen the older one's
+        // time or error ended up on the other.
+        view.onFirstFrame = { ms -> if (isNewest(view, key)) mLastFirstFrameMs = ms }
+        view.onMediaError = { msg -> if (isNewest(view, key)) mLastMediaError = msg }
+        view.onRendererGone = {
+            // posted: a WebView may not be destroyed from inside its own callback
+            mHandler.post { if (mShown[key]?.view === view) removePopup(key, reason = "web_page_crashed") }
+        }
         view.onButton = { btn ->
             // Use the props shown now, not this closure's `popup`: an update-in-place
             // reuses the view but can carry a new callback URL.
@@ -1159,6 +1138,7 @@ class PiPupService : Service(), WebServer.Handler {
         // bringToFront drops the old window before the new one is added; if adding then
         // throws, the catch has to report that popup as gone (2026-10-08)
         var dropped: Shown? = null
+        var built: PopupView? = null
         try {
 
             Log.d(LOG_TAG, "Create popup: ${popup.redacted()}")
@@ -1205,6 +1185,7 @@ class PiPupService : Service(), WebServer.Handler {
             val params = windowParams(popup, key)
             applyStackOffset(params, popup, key)
             val view = buildView(popup, key)
+            built = view
             // 1.1.0: a redraw in place continues the clock of the view it replaces
             view.updateClock(popup.clock, previous = current?.takeIf { !popup.bringToFront }?.view?.clockState)
             val now = SystemClock.elapsedRealtime()
@@ -1287,6 +1268,9 @@ class PiPupService : Service(), WebServer.Handler {
 
         } catch (ex: Throwable) {
             Log.e(LOG_TAG, "Create popup failed: ${ex.message}", ex)
+            // 1.4.1: the view starts its player or page when it is built. When its window is
+            // then refused (no overlay permission) it kept playing, out of reach of /cancel.
+            built?.let { view -> if (mShown.values.none { it.view === view }) destroyView(view) }
             dropped?.let { old ->
                 // the old window is already gone; without this /state kept listing it
                 if (mShown[keyOf(old.props.id)] == null) {
@@ -1329,18 +1313,31 @@ class PiPupService : Service(), WebServer.Handler {
         Json.writeValueAsString(buildState())
     )
 
-    /// Push one event (0.24.0): the /state JSON plus `event` and [extra]. Built here,
-    /// on the caller's thread, so the body is the state at the moment of the event.
+    /// Push one event (0.24.0): the /state JSON plus `event` and [extra].
+    ///
+    /// 1.4.1: the body is built on a thread of its own. Most events come from the main
+    /// thread, and building one took 20 ms there on a Fire TV Stick 4K Max: with a second
+    /// popup appearing, the first one's animation dropped a frame or two every time. The
+    /// popups are those at the moment of the event, the rest is read a few ms later. One
+    /// thread, so the last push always carries the newest state.
     private fun emit(event: String, extra: Map<String, Any?> = emptyMap()) {
         if (Pusher.url.isNullOrBlank()) return
+        val shown = mShownList
         try {
-            val body = buildState().apply {
-                put("event", event)
-                putAll(extra)
+            mPushExecutor.execute {
+                try {
+                    val body = buildState(shown).apply {
+                        put("event", event)
+                        putAll(extra)
+                    }
+                    Pusher.push(event, Json.writeValueAsString(body))
+                } catch (ex: Throwable) {
+                    Log.e(LOG_TAG, "push $event: building state failed: ${ex.message}")
+                }
             }
-            Pusher.push(event, Json.writeValueAsString(body))
         } catch (ex: Throwable) {
-            Log.e(LOG_TAG, "push $event: building state failed: ${ex.message}")
+            // the service is stopping, or there is no memory for the thread
+            Log.w(LOG_TAG, "push $event not sent: ${ex.message}")
         }
     }
 
@@ -1352,13 +1349,14 @@ class PiPupService : Service(), WebServer.Handler {
         }
     }
 
-    private fun buildState(): MutableMap<String, Any?> {
-        val shown = mShownList
+    private fun buildState(shown: List<ShownInfo> = mShownList): MutableMap<String, Any?> {
         val top = shown.lastOrNull()
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         val state = mutableMapOf<String, Any?>(
             "app" to "PiPup",
             "version" to BuildConfig.VERSION_NAME,
+            // 1.5.1: which PiPup this is; other forks share the package, the port and /state
+            "source" to APP_SOURCE,
             "id" to deviceId(),
             "name" to deviceName(),
             "visible" to shown.isNotEmpty(),
@@ -1482,7 +1480,7 @@ class PiPupService : Service(), WebServer.Handler {
                 "secondsAgo" to ((SystemClock.elapsedRealtime() - mLastPopupAt) / 1000)
             )
         }
-        // TV state push: watched keys, their current values and read errors
+        // TV state push (#119): the watched keys, their current values and read errors
         state["watch"] = mWatcher.state()
         state["push"] = mapOf(
             // a controller that sees this can stop polling and set a webhook instead
@@ -1682,7 +1680,7 @@ class PiPupService : Service(), WebServer.Handler {
         )
     )
 
-    /// POST /permissions/fix[?what=overlay|install|admin|accessibility|next]
+    /// POST /permissions/fix[?what=overlay|install|admin|accessibility|usage|media|next]
     ///
     /// Puts the screen that grants a permission in front of the user. An app can never
     /// grant these itself, but it can walk someone to the exact spot - which beats
@@ -1792,9 +1790,13 @@ class PiPupService : Service(), WebServer.Handler {
     private fun soundResponse(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
         val action = param(session, "action")?.lowercase() ?: "play"
         if (action == "stop") {
-            return if (runOnMainSync { SoundPlayer.stop(this); true } == null) {
-                ServerError("main thread busy")
-            } else OK("sound stopped")
+            return when (runOnMainSync { SoundPlayer.stop(this); true }) {
+                // 1.4.1: 200 like /notify; it still runs, and a caller that repeats a 500
+                // would play the sound twice
+                null -> OK("accepted; main thread busy, stop still queued")
+                true -> OK("sound stopped")
+                false -> ServerError("sound could not be stopped (see logcat)")
+            }
         }
         if (action != "play") return InvalidRequest("action must be play or stop")
 
@@ -1805,16 +1807,24 @@ class PiPupService : Service(), WebServer.Handler {
         if (volumeText != null && (volume == null || volume !in 0f..1f)) {
             return InvalidRequest("soundVolume must be between 0 and 1")
         }
-        return if (runOnMainSync { SoundPlayer.play(this, sound, volume); true } == null) {
-            ServerError("main thread busy")
-        } else OK("sound started")
+        return when (runOnMainSync { SoundPlayer.play(this, sound, volume); true }) {
+            null -> OK("accepted; main thread busy, sound still queued")
+            true -> OK("sound started")
+            false -> ServerError("sound could not be started (see logcat)")
+        }
     }
 
     /// The JSON body of /notify and /launcher, capped at MAX_JSON_BODY_BYTES.
     private fun readJsonBody(session: NanoHTTPD.IHTTPSession): ByteArray {
         // read the body by Content-Length when present, else
-        // fall back to draining the stream (chunked transfer /
-        // clients that omit the header would otherwise parse as empty)
+        // fall back to draining the stream (clients that omit the
+        // header would otherwise parse as empty)
+
+        // 1.4.1: NanoHTTPD does not decode a chunked body, so this waited 5 s
+        // for more and then failed on "Read timed out". Say why, at once.
+        if (session.headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) {
+            throw Exception("a chunked body is not supported; send it with a Content-Length")
+        }
 
         // Cap the body BEFORE allocating: this port is open to
         // the whole LAN, and `ByteArray(contentLength)` with an
@@ -1834,11 +1844,17 @@ class PiPupService : Service(), WebServer.Handler {
             }
             buf
         } else {
-            // chunked/no header: drain with the same ceiling
+            // no header: drain with the same ceiling
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(8192)
             while (true) {
-                val res = session.inputStream.read(buf)
+                val res = try {
+                    session.inputStream.read(buf)
+                } catch (ex: java.net.SocketTimeoutException) {
+                    // the client keeps the connection open: what came in is the body
+                    if (out.size() == 0) throw ex
+                    break
+                }
                 if (res < 0) break
                 out.write(buf, 0, res)
                 if (out.size() > MAX_JSON_BODY_BYTES) {
@@ -1876,6 +1892,13 @@ class PiPupService : Service(), WebServer.Handler {
     }
 
     override fun handleHttpRequest(session: NanoHTTPD.IHTTPSession?): NanoHTTPD.Response {
+        // 1.4.1: this API is for controllers on the network, not for web pages. A browser puts an
+        // Origin on every request a page may use to change something here; controllers send none.
+        if (fromWebPage(session?.headers)) {
+            Log.w(LOG_TAG, "refused ${session?.method} ${session?.uri} from a web page")
+            return newFixedLengthResponse(NanoHTTPD.Response.Status.FORBIDDEN, "text/plain",
+                "requests from a web page are not accepted")
+        }
         return session?.let {
             // The HA integration announces itself on every request (ha-pipup >= 1.18.0) —
             // including the 15s /state poll, so this fills in without any popup being sent.
@@ -2041,8 +2064,10 @@ class PiPupService : Service(), WebServer.Handler {
                                                     throw Exception("image too large (${w}x${h}, max ${MAX_IMAGE_PIXELS / 1_000_000} MP)")
                                                 }
                                                 // downsample by powers of two until the longer side fits;
-                                                // anything up to 4096 px decodes at full size, as before
-                                                val maxSide = maxOf(MAX_IMAGE_SIDE_PX.toLong(), 2L * imageWidth)
+                                                // anything up to 2048 px decodes at full size (1.4.1; was
+                                                // 4096, which is 33 MB for a 4K snapshot)
+                                                // twice the shown width, for the longer side
+                                                val maxSide = maxOf(MAX_IMAGE_SIDE_PX.toLong(), 2L * imageWidth * maxOf(w, h) / w)
                                                 var sample = 1
                                                 while (maxOf(w, h).toLong() / sample > maxSide) sample *= 2
                                                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -2085,6 +2110,7 @@ class PiPupService : Service(), WebServer.Handler {
                                             soundVolume = params["soundVolume"]?.toFloatOrNull(),
                                             bringToFront = params["bringToFront"]?.toBoolean() ?: false,
                                             stack = params["stack"],
+                                            touch = params["touch"]?.toBoolean(),
                                             width = params["width"]?.toIntOrNull()
                                         )
                                     }
@@ -2125,6 +2151,10 @@ class PiPupService : Service(), WebServer.Handler {
 
     companion object {
         const val LOG_TAG = "PiPupService"
+
+        /// `source` in /state: how ha-pipup (>= 2.3.0) knows this is the app it works with.
+        /// Fixed on purpose, not the update source: that one can point to a mirror.
+        const val APP_SOURCE = "mhoogenbosch/PiPup"
         const val SERVER_PORT = 7979
         const val NSD_SERVICE_TYPE = "_pipup._tcp."
         const val PREFS_NAME = "pipup"
@@ -2135,8 +2165,6 @@ class PiPupService : Service(), WebServer.Handler {
         const val PREF_UPDATE_SOURCE = "update_source"
         /// 0.30.1 (#76): wall-clock time of the last X-HA-PiPup-Auto-Update: on
         const val PREF_HA_AUTO_UPDATE_AT = "ha_auto_update_at"
-        const val PREF_WATCH = "watch"
-        const val ACTION_JOB = "nl.rogro82.pipup.JOB"
         const val UPDATE_POPUP_ID = "pipup-update"
         const val CONFIRM_POPUP_ID = "pipup-update-confirm"
         /// MainActivity intent action: launch the pending install confirmation (0.26.1).
@@ -2165,7 +2193,10 @@ class PiPupService : Service(), WebServer.Handler {
         // multipart /notify (2026-10-08): body cap, and the image limits for the upload
         const val MAX_MULTIPART_BODY_BYTES = 32L * 1024 * 1024
         const val MAX_IMAGE_PIXELS = 32_000_000L
-        const val MAX_IMAGE_SIDE_PX = 4096
+        const val MAX_IMAGE_SIDE_PX = 2048
+
+        /// Header names arrive in lower case from NanoHTTPD.
+        internal fun fromWebPage(headers: Map<String, String>?): Boolean = headers?.containsKey("origin") == true
         const val MULTIPART_FORM_DATA = "multipart/form-data"
         const val APPLICATION_JSON = "application/json"
         // How long /notify and /cancel wait for the main thread before answering anyway.

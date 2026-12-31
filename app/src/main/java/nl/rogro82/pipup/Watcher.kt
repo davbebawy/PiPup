@@ -4,14 +4,16 @@ import android.content.ContentResolver
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.provider.Settings
 import android.util.Log
 
-/// TV state push: system properties and settings keys a controller asked to watch.
+/// TV state push: system properties and settings keys to watch.
 ///
-/// The controller sends the list (`POST /settings?watch=prop:sys.tcl.inputid,system:recent_play_channel_id`);
-/// nothing vendor-specific is compiled in. A change is pushed as event `watch` with `key`,
+/// The list is set over adb only ([ControlConfigReceiver], SET_WATCH): `/state` has no login, so
+/// nothing on the LAN may choose what it shows. Empty until someone sets it, and nothing
+/// vendor-specific is compiled in. A change is pushed as event `watch` with `key`,
 /// `old` and `new`; `/state.watch` holds every current value, so a controller that
 /// reconnects reads them all at once.
 ///
@@ -23,7 +25,7 @@ object Watch {
     enum class Kind(val prefix: String) { PROP("prop"), SYSTEM("system"), SECURE("secure"), GLOBAL("global") }
 
     data class Key(val kind: Kind, val name: String) {
-        /// The id the controller used, e.g. `prop:sys.tcl.inputid`: key of `/state.watch`.
+        /// As in the list, e.g. `prop:sys.tcl.inputid`: key of `/state.watch`.
         val id: String get() = "${kind.prefix}:$name"
     }
 
@@ -31,8 +33,32 @@ object Watch {
     const val PROP_POLL_MS = 500L
     private val NAME = Regex("[A-Za-z0-9._-]{1,128}")
 
+    private const val PREFS_NAME = "pipup_control"
+    private const val KEY_WATCH = "watch"
+    /// Set by the running service: the stored list changed.
+    @Volatile var onListChanged: (() -> Unit)? = null
+
+    /// Device-protected storage, like the other adb-set lists: readable before the first unlock.
+    private fun prefs(context: Context) =
+        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
+            context.applicationContext.createDeviceProtectedStorageContext()
+        else context.applicationContext)
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /// The stored list. One that no longer parses watches nothing.
+    fun stored(context: Context): List<Key> =
+        runCatching { parse(prefs(context).getString(KEY_WATCH, null)) }.getOrDefault(emptyList())
+
+    /// Stores a list and starts it; false = refused, nothing changed.
+    fun set(context: Context, spec: String?): Boolean {
+        val keys = try { parse(spec) } catch (ex: IllegalArgumentException) { return false }
+        prefs(context).edit().putString(KEY_WATCH, keys.joinToString(",") { it.id }).commit()
+        onListChanged?.invoke()
+        return true
+    }
+
     /// Comma list of `<kind>:<name>`; empty or null = watch nothing. Throws
-    /// IllegalArgumentException with a message for the controller on a bad entry.
+    /// IllegalArgumentException on a bad entry.
     fun parse(spec: String?): List<Key> {
         if (spec.isNullOrBlank()) return emptyList()
         val keys = spec.split(',').map { it.trim() }.filter { it.isNotEmpty() }.map { entry ->
@@ -131,12 +157,15 @@ class Watcher(
 
     /// For `/state.watch`: values by key id, plus `errors` when a key cannot be read.
     fun state(): Map<String, Any?> = mapOf(
-        "keys" to keys.map { it.id },
+        // the stored list, not the running one: that is empty while the service starts or stops,
+        // and a controller must not take that for a cleared list
+        "keys" to Watch.stored(context).map { it.id },
         "values" to values.snapshot(),
         "errors" to HashMap(errors).takeIf { it.isNotEmpty() }
     )
 
     private fun read(key: Watch.Key) {
+        if (key !in keys) return // an observer call that was still waiting when the list changed
         val value = try {
             readValue(context.contentResolver, key).also { errors.remove(key.id) }
         } catch (ex: Throwable) {

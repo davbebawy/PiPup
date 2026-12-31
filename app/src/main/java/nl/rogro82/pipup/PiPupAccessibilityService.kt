@@ -16,9 +16,9 @@ import android.view.accessibility.AccessibilityEvent
 /// the service never receives UI content - it exists purely for that one action.
 /// Enable it once over adb (install.sh --accessibility does this):
 ///
-///     adb shell settings put secure enabled_accessibility_services \
+///     adb shell settings put --user 0 secure enabled_accessibility_services \
 ///         nl.rogro82.pipup/nl.rogro82.pipup.PiPupAccessibilityService
-///     adb shell settings put secure accessibility_enabled 1
+///     adb shell settings put --user 0 secure accessibility_enabled 1
 class PiPupAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
@@ -41,6 +41,10 @@ class PiPupAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var instance: PiPupAccessibilityService? = null
+
+        /// Whether the service is connected. Enough for home and back, which every Android
+        /// version has; the lock action needs [available] (1.4.1).
+        fun connected(): Boolean = instance != null
 
         /// Whether the service is connected *and* the platform has the lock action.
         fun available(): Boolean =

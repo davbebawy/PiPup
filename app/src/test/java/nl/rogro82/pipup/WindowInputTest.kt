@@ -12,19 +12,17 @@ class WindowInputTest {
     private val button = PopupProps.Button("ok", "OK")
 
     @Test
-    fun `a popup without buttons lets touches through`() {
-        assertFalse(takesTouches(PopupProps(), sdk = 28))
-    }
-
-    @Test
-    fun `a full-screen popup keeps its touches from Android 8`() {
-        assertTrue(takesTouches(PopupProps(fullscreen = true), sdk = 28))
-        assertFalse(takesTouches(PopupProps(fullscreen = true), sdk = 25))
+    fun `unset a popup takes touches from Android 8 and lets them through below`() {
+        for (popup in listOf(PopupProps(), PopupProps(fullscreen = true))) {
+            assertTrue(takesTouches(popup, sdk = 26))
+            assertFalse(takesTouches(popup, sdk = 25))
+        }
     }
 
     @Test
     fun `touch overrides the default both ways`() {
-        assertTrue(takesTouches(PopupProps(touch = true), sdk = 28))
+        assertTrue(takesTouches(PopupProps(touch = true), sdk = 25))
+        assertFalse(takesTouches(PopupProps(touch = false), sdk = 28))
         assertFalse(takesTouches(PopupProps(touch = false, fullscreen = true), sdk = 28))
     }
 
