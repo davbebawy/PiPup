@@ -7,6 +7,10 @@ Original app by [rogro82](https://github.com/rogro82/PiPup).
 Every version below has a [GitHub release](https://github.com/mhoogenbosch/PiPup/releases) with the
 full story (English and Dutch) and the APK.
 
+## [v1.6.0-david.1] - 2026-12-31 (davbebawy fork: upstream 1.6.0-beta.1 plus the adb-set watch list)
+Fork build, not an upstream release: the code of the pull request, signed with the fork's key. `/settings?watch=` and
+the `JOB` broadcast of the older fork builds are gone.
+
 ## [Unreleased]
 ### Added
 - **TV state push** (#119): PiPup can follow system properties and settings keys, such as the HDMI input or the

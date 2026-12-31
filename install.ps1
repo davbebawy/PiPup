@@ -76,7 +76,7 @@ $AdminComponent = "$Package/.AdminReceiver"
 $AccessibilityComponent = "$Package/$Package.PiPupAccessibilityService"
 $ControlComponent = "$Package/$Package.PiPupControlService"
 $MediaComponent = "$Package/$Package.MediaListenerService"
-$Repo = 'mhoogenbosch/PiPup'
+$Repo = 'davbebawy/PiPup'
 $Port = 7979
 
 function Write-Ok    { param($m) Write-Host "  [ok] $m" -ForegroundColor Green }

@@ -19,7 +19,7 @@ ADMIN_COMPONENT="$PACKAGE/.AdminReceiver"
 ACCESSIBILITY_COMPONENT="$PACKAGE/$PACKAGE.PiPupAccessibilityService"
 CONTROL_COMPONENT="$PACKAGE/$PACKAGE.PiPupControlService"
 MEDIA_COMPONENT="$PACKAGE/$PACKAGE.MediaListenerService"
-REPO="mhoogenbosch/PiPup"
+REPO="davbebawy/PiPup"
 PORT=7979
 
 APK=""
